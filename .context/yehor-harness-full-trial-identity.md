@@ -19,5 +19,5 @@ Comparison eligibility, scoring, Harbor jobs and existing results.
 
 ## Handoff
 
-The summary groups and matches on full hashes and formats prefixes at render time.
+The summary groups and matches on full hashes and formats prefixes at render time. The source retains its dirty state separately.
 Run `cd eval && uv run --with pytest pytest -q` to check the synthetic fixtures.
