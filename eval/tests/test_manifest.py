@@ -173,7 +173,7 @@ def test_v1_manifest_still_loads(tmp_path: Path) -> None:
         json.dumps({"seed": 3, "config_sha256": "c" * 64, "instruction_sha256": "i" * 64})
     )
     trial = summarise.load_trial(d)
-    assert trial is not None and (trial.seed, trial.config) == ("3", "cccccccc")
+    assert trial is not None and (trial.seed, trial.config) == ("3", "c" * 64)
 
 
 def _plan(root: Path, entries: list[dict]) -> dict:

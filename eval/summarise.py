@@ -125,18 +125,15 @@ def _identity(trial_dir: Path, report: dict | None) -> dict[str, str]:
     facts = manifest.load_manifest(trial_dir) or manifest.derive(trial_dir, REPO_ROOT)
     seed = report["seed"] if report and "seed" in report else facts.get("seed")
 
-    def short(digest: str | None) -> str:
-        return digest[:8] if digest else UNKNOWN
-
     commit = facts.get("source_commit")
-    source = UNKNOWN if not commit else commit[:8] + ("+dirty" if facts.get("source_dirty") else "")
+    source = UNKNOWN if not commit else commit + ("+dirty" if facts.get("source_dirty") else "")
     drift = facts.get("drifted_fields") or (["identity"] if facts.get("identity_drift") else [])
     return {
         "seed": UNKNOWN if seed is None else str(seed),
-        "config": short(facts.get("config_sha256")),
-        "instruction": short(facts.get("instruction_sha256")),
-        "task": short(facts.get("task_sha256")),
-        "reference": short(facts.get("reference_sha256")),
+        "config": facts.get("config_sha256") or UNKNOWN,
+        "instruction": facts.get("instruction_sha256") or UNKNOWN,
+        "task": facts.get("task_sha256") or UNKNOWN,
+        "reference": facts.get("reference_sha256") or UNKNOWN,
         "source": source,
         "drift": tuple(drift),
     }
@@ -275,6 +272,11 @@ def _identity_key(r: Row) -> tuple[str, ...] | None:
     return None if UNKNOWN in key else key
 
 
+def _short_source(source: str) -> str:
+    commit, separator, dirty = source.partition("+")
+    return commit[:8] + separator + dirty
+
+
 def _gaps(rows: list[Row]) -> list[str]:
     reference = POLICY_LABELS["oracle"]
     refs = {_identity_key(r): r.mean for r in rows if r.policy == reference and _identity_key(r)}
@@ -284,8 +286,8 @@ def _gaps(rows: list[Row]) -> list[str]:
         if r.model == "-" or r.policy == reference or key is None or key not in refs:
             continue
         lines.append(
-            f"- {r.policy} `{r.model}` seed {r.seed} config {r.config} instruction {r.instruction} "
-            f"task {r.task} reference {r.reference} source {r.source}: "
+            f"- {r.policy} `{r.model}` seed {r.seed} config {r.config[:8]} instruction {r.instruction[:8]} "
+            f"task {r.task[:8]} reference {r.reference[:8]} source {_short_source(r.source)}: "
             f"{refs[key] - r.mean:+.3f}"
         )
     return lines
@@ -455,11 +457,11 @@ def render(trials: list[Trial], sources: list[str], pending: int, comp: Complete
             r.policy,
             f"`{r.model}`" if r.model != "-" else "-",
             r.seed,
-            r.config,
-            r.instruction,
-            r.task,
-            r.reference,
-            r.source,
+            r.config[:8],
+            r.instruction[:8],
+            r.task[:8],
+            r.reference[:8],
+            _short_source(r.source),
             str(r.runs),
             str(r.errors),
         ]
