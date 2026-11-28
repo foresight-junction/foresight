@@ -445,3 +445,73 @@ def test_rows_and_gaps_split_on_reference_identity(tmp_path: Path) -> None:
     assert len([r for r in rows if r.policy != "opencode"]) == 2
     gaps = summarise._gaps(rows)
     assert len(gaps) == 1 and "reference rrrrrrrr" in gaps[0] and gaps[0].endswith("+0.400")
+
+
+@pytest.mark.parametrize(
+    ("field", "prefix", "length"),
+    [
+        ("config_sha256", "c" * 8, 64),
+        ("instruction_sha256", "i" * 8, 64),
+        ("task_sha256", "t" * 8, 64),
+        ("reference_sha256", "r" * 8, 64),
+        ("source_commit", "5" * 8, 40),
+    ],
+)
+@pytest.mark.parametrize("dirty", [False, True])
+def test_report_matches_full_identity_hashes(
+    tmp_path: Path, field: str, prefix: str, length: int, dirty: bool
+) -> None:
+    root = tmp_path / "jobs"
+    _trial(root, "ref", "a", "oracle", reward=0.9)
+    _agent(root, "matched", "b", 0.5)
+    _agent(root, "prefix-only", "c", 0.7)
+    _manifest(root / "ref")
+    for job, suffix in (("ref", "a"), ("matched", "a"), ("prefix-only", "b")):
+        path = root / job / "manifest.json"
+        identity = json.loads(path.read_text())
+        identity[field] = prefix + suffix * (length - len(prefix))
+        identity["source_dirty"] = dirty
+        path.write_text(json.dumps(identity))
+
+    out = tmp_path / "summary.md"
+    assert summarise.main([str(root), "--out", str(out)]) == 0
+    lines = out.read_text().splitlines()
+    rows = [line for line in lines if line.startswith("| opencode |")]
+    assert len(rows) == 2
+    source = "55555555+dirty" if dirty else "55555555"
+    assert any(f"| {source} | 1 | 0 | 0.500 |" in row for row in rows)
+    assert any(f"| {source} | 1 | 0 | 0.700 |" in row for row in rows)
+    gaps = [line for line in lines if line.startswith("- opencode ")]
+    assert gaps == [
+        (
+            "- opencode `g/m` seed 42 config cccccccc instruction iiiiiiii "
+            f"task tttttttt reference rrrrrrrr source {source}: +0.400"
+        )
+    ]
+
+
+def test_report_separates_clean_dirty_and_unknown_source(tmp_path: Path) -> None:
+    root = tmp_path / "jobs"
+    _trial(root, "ref", "a", "oracle", reward=0.9)
+    _manifest(root / "ref")
+    for job, reward in (("clean", 0.5), ("dirty", 0.6), ("unknown", 0.7), ("malformed", 0.8)):
+        _agent(root, job, "trial", reward)
+
+    for job, commit in (("dirty", "5" * 40), ("unknown", None), ("malformed", "5" * 8 + "+extra | text")):
+        path = root / job / "manifest.json"
+        identity = json.loads(path.read_text())
+        identity["source_commit"] = commit
+        identity["source_dirty"] = job != "malformed"
+        path.write_text(json.dumps(identity))
+
+    out = tmp_path / "summary.md"
+    assert summarise.main([str(root), "--out", str(out)]) == 0
+    lines = out.read_text().splitlines()
+    agent_rows = [line for line in lines if line.startswith("| opencode |")]
+    assert len(agent_rows) == 4
+    assert any("| 55555555+dirty | 1 | 0 | 0.600 |" in row for row in agent_rows)
+    assert any("| unknown | 1 | 0 | 0.700 |" in row for row in agent_rows)
+    assert any("| 55555555 | 1 | 0 | 0.800 |" in row for row in agent_rows)
+    assert "+extra | text" not in out.read_text()
+    gaps = [line for line in lines if line.startswith("- opencode ")]
+    assert len(gaps) == 1 and gaps[0].endswith("55555555: +0.400")

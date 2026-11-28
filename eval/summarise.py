@@ -45,6 +45,7 @@ class Trial:
     task: str = UNKNOWN
     reference: str = UNKNOWN
     source: str = UNKNOWN
+    source_dirty: bool = False
     drift: tuple[str, ...] = ()
 
 
@@ -116,7 +117,7 @@ def _policy(result: dict) -> str:
     return POLICY_LABELS.get(name, name)
 
 
-def _identity(trial_dir: Path, report: dict | None) -> dict[str, str]:
+def _identity(trial_dir: Path, report: dict | None) -> dict:
     """Seed, config hash and instruction hash of a trial; `unknown` when no source records them.
 
     Order: seed in the report (CONTRACTS v1 has none yet), then the job's manifest.json, then
@@ -125,19 +126,16 @@ def _identity(trial_dir: Path, report: dict | None) -> dict[str, str]:
     facts = manifest.load_manifest(trial_dir) or manifest.derive(trial_dir, REPO_ROOT)
     seed = report["seed"] if report and "seed" in report else facts.get("seed")
 
-    def short(digest: str | None) -> str:
-        return digest[:8] if digest else UNKNOWN
-
-    commit = facts.get("source_commit")
-    source = UNKNOWN if not commit else commit[:8] + ("+dirty" if facts.get("source_dirty") else "")
+    source = facts.get("source_commit") or UNKNOWN
     drift = facts.get("drifted_fields") or (["identity"] if facts.get("identity_drift") else [])
     return {
         "seed": UNKNOWN if seed is None else str(seed),
-        "config": short(facts.get("config_sha256")),
-        "instruction": short(facts.get("instruction_sha256")),
-        "task": short(facts.get("task_sha256")),
-        "reference": short(facts.get("reference_sha256")),
+        "config": facts.get("config_sha256") or UNKNOWN,
+        "instruction": facts.get("instruction_sha256") or UNKNOWN,
+        "task": facts.get("task_sha256") or UNKNOWN,
+        "reference": facts.get("reference_sha256") or UNKNOWN,
         "source": source,
+        "source_dirty": source != UNKNOWN and bool(facts.get("source_dirty")),
         "drift": tuple(drift),
     }
 
@@ -169,6 +167,7 @@ def load_trial(trial_dir: Path) -> Trial | None:
         task=ident["task"],
         reference=ident["reference"],
         source=ident["source"],
+        source_dirty=ident["source_dirty"],
         drift=ident["drift"],
         reward=reward,
         error=error,
@@ -202,6 +201,7 @@ class Row:
     task: str
     reference: str
     source: str
+    source_dirty: bool
     runs: int
     errors: int
     mean: float
@@ -211,9 +211,9 @@ class Row:
 
 
 def build_rows(trials: list[Trial]) -> list[Row]:
-    groups: dict[tuple[str, ...], list[Trial]] = {}
+    groups: dict[tuple[str | bool, ...], list[Trial]] = {}
     for t in trials:
-        key: tuple[str, ...] = (
+        key: tuple[str | bool, ...] = (
             t.policy,
             t.model,
             t.seed,
@@ -222,13 +222,25 @@ def build_rows(trials: list[Trial]) -> list[Row]:
             t.task,
             t.reference,
             t.source,
+            t.source_dirty,
         )
         if UNKNOWN in key[2:]:
             # Unknown provenance could hide a different seed, config or prompt, so each such trial stays alone.
             key += (t.job, t.name)
         groups.setdefault(key, []).append(t)
     rows = []
-    for (policy, model, seed, config, instruction, task, reference, source, *_), group in groups.items():
+    for (
+        policy,
+        model,
+        seed,
+        config,
+        instruction,
+        task,
+        reference,
+        source,
+        source_dirty,
+        *_,
+    ), group in groups.items():
         # A trial with no reward counts as 0, as Harbor's own mean metric does.
         rewards = [t.reward if t.reward is not None else 0.0 for t in group]
         reports = [t.report for t in group if t.report is not None]
@@ -245,6 +257,7 @@ def build_rows(trials: list[Trial]) -> list[Row]:
                 task=task,
                 reference=reference,
                 source=source,
+                source_dirty=source_dirty,
                 runs=len(group),
                 errors=sum(1 for t in group if t.error is not None),
                 mean=mean(rewards),
@@ -264,15 +277,20 @@ def build_rows(trials: list[Trial]) -> list[Row]:
             r.task,
             r.reference,
             r.source,
+            r.source_dirty,
         )
     )
     return rows
 
 
-def _identity_key(r: Row) -> tuple[str, ...] | None:
+def _identity_key(r: Row) -> tuple[str | bool, ...] | None:
     """Rows are comparable only when seed, config, instruction, task, reference and source are known."""
-    key = (r.seed, r.config, r.instruction, r.task, r.reference, r.source)
+    key = (r.seed, r.config, r.instruction, r.task, r.reference, r.source, r.source_dirty)
     return None if UNKNOWN in key else key
+
+
+def _short_source(row: Row) -> str:
+    return row.source[:8] + ("+dirty" if row.source_dirty else "")
 
 
 def _gaps(rows: list[Row]) -> list[str]:
@@ -284,8 +302,8 @@ def _gaps(rows: list[Row]) -> list[str]:
         if r.model == "-" or r.policy == reference or key is None or key not in refs:
             continue
         lines.append(
-            f"- {r.policy} `{r.model}` seed {r.seed} config {r.config} instruction {r.instruction} "
-            f"task {r.task} reference {r.reference} source {r.source}: "
+            f"- {r.policy} `{r.model}` seed {r.seed} config {r.config[:8]} instruction {r.instruction[:8]} "
+            f"task {r.task[:8]} reference {r.reference[:8]} source {_short_source(r)}: "
             f"{refs[key] - r.mean:+.3f}"
         )
     return lines
@@ -455,11 +473,11 @@ def render(trials: list[Trial], sources: list[str], pending: int, comp: Complete
             r.policy,
             f"`{r.model}`" if r.model != "-" else "-",
             r.seed,
-            r.config,
-            r.instruction,
-            r.task,
-            r.reference,
-            r.source,
+            r.config[:8],
+            r.instruction[:8],
+            r.task[:8],
+            r.reference[:8],
+            _short_source(r),
             str(r.runs),
             str(r.errors),
         ]
